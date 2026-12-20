@@ -3282,6 +3282,32 @@ fn glMatrixMode(env: &mut Environment, mode: GLenum) {
 fn glLoadIdentity(env: &mut Environment) {
     with_ctx_and_mem(env, |gles, _mem| unsafe { gles.LoadIdentity() });
 }
+/// Diagnostic output for `--fov-scale`: shows how the app sets up its camera.
+/// Logs the first 40 calls, then every 200th, so gameplay shows up too.
+fn fov_trace(what: &str) {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static COUNT: AtomicU32 = AtomicU32::new(0);
+    let n = COUNT.fetch_add(1, Ordering::Relaxed);
+    if n < 40 || n % 200 == 0 {
+        log!("[FOV TRACE #{}] {}", n, what);
+    }
+}
+/// Fixed-point (16.16) version of `fov_adjusted_matrix`.
+fn fov_adjusted_matrix_x(m: *const GLfixed, fov_scale: f32) -> Option<[GLfixed; 16]> {
+    if fov_scale == 1.0 {
+        return None;
+    }
+    let mut out = [0 as GLfixed; 16];
+    out.copy_from_slice(unsafe { from_raw_parts(m, 16) });
+    // -1.0 in 16.16 fixed point
+    let is_perspective = out[11] == -65536 && out[15] == 0 && out[3] == 0 && out[7] == 0;
+    if !is_perspective || out[0] == 0 || out[5] == 0 {
+        return None;
+    }
+    out[0] = (out[0] as f32 / fov_scale).round() as GLfixed;
+    out[5] = (out[5] as f32 / fov_scale).round() as GLfixed;
+    Some(out)
+}
 fn fov_adjusted_matrix(m: *const GLfloat, fov_scale: f32) -> Option<[GLfloat; 16]> {
     if fov_scale == 1.0 {
         return None;
@@ -3300,6 +3326,13 @@ fn glLoadMatrixf(env: &mut Environment, m: ConstPtr<GLfloat>) {
     let fov_scale = env.options.fov_scale;
     with_ctx_mem_and_shadow(env, |gles, mem, shadow| {
         let m = mem.ptr_at(m, 16);
+        if fov_scale != 1.0 {
+            fov_trace(&format!(
+                "glLoadMatrixf mode=0x{:x} {:?}",
+                shadow.matrix_mode,
+                unsafe { from_raw_parts(m, 16) }
+            ));
+        }
         if shadow.matrix_mode == gles11::PROJECTION {
             if let Some(adjusted) = fov_adjusted_matrix(m, fov_scale) {
                 unsafe { gles.LoadMatrixf(adjusted.as_ptr()) };
@@ -3310,8 +3343,22 @@ fn glLoadMatrixf(env: &mut Environment, m: ConstPtr<GLfloat>) {
     });
 }
 fn glLoadMatrixx(env: &mut Environment, m: ConstPtr<GLfixed>) {
-    with_ctx_and_mem(env, |gles, mem| {
+    let fov_scale = env.options.fov_scale;
+    with_ctx_mem_and_shadow(env, |gles, mem, shadow| {
         let m = mem.ptr_at(m, 16);
+        if fov_scale != 1.0 {
+            fov_trace(&format!(
+                "glLoadMatrixx mode=0x{:x} {:?}",
+                shadow.matrix_mode,
+                unsafe { from_raw_parts(m, 16) }
+            ));
+        }
+        if shadow.matrix_mode == gles11::PROJECTION {
+            if let Some(adjusted) = fov_adjusted_matrix_x(m, fov_scale) {
+                unsafe { gles.LoadMatrixx(adjusted.as_ptr()) };
+                return;
+            }
+        }
         unsafe { gles.LoadMatrixx(m) };
     });
 }
@@ -3319,6 +3366,13 @@ fn glMultMatrixf(env: &mut Environment, m: ConstPtr<GLfloat>) {
     let fov_scale = env.options.fov_scale;
     with_ctx_mem_and_shadow(env, |gles, mem, shadow| {
         let m = mem.ptr_at(m, 16);
+        if fov_scale != 1.0 {
+            fov_trace(&format!(
+                "glMultMatrixf mode=0x{:x} {:?}",
+                shadow.matrix_mode,
+                unsafe { from_raw_parts(m, 16) }
+            ));
+        }
         if shadow.matrix_mode == gles11::PROJECTION {
             if let Some(adjusted) = fov_adjusted_matrix(m, fov_scale) {
                 unsafe { gles.MultMatrixf(adjusted.as_ptr()) };
@@ -3329,8 +3383,22 @@ fn glMultMatrixf(env: &mut Environment, m: ConstPtr<GLfloat>) {
     });
 }
 fn glMultMatrixx(env: &mut Environment, m: ConstPtr<GLfixed>) {
-    with_ctx_and_mem(env, |gles, mem| {
+    let fov_scale = env.options.fov_scale;
+    with_ctx_mem_and_shadow(env, |gles, mem, shadow| {
         let m = mem.ptr_at(m, 16);
+        if fov_scale != 1.0 {
+            fov_trace(&format!(
+                "glMultMatrixx mode=0x{:x} {:?}",
+                shadow.matrix_mode,
+                unsafe { from_raw_parts(m, 16) }
+            ));
+        }
+        if shadow.matrix_mode == gles11::PROJECTION {
+            if let Some(adjusted) = fov_adjusted_matrix_x(m, fov_scale) {
+                unsafe { gles.MultMatrixx(adjusted.as_ptr()) };
+                return;
+            }
+        }
         unsafe { gles.MultMatrixx(m) };
     });
 }
@@ -3502,7 +3570,13 @@ fn glFrustumf(
         );
     }
 
-        let fov_scale = env.options.fov_scale;
+    let fov_scale = env.options.fov_scale;
+    if fov_scale != 1.0 {
+        fov_trace(&format!(
+            "glFrustumf l={} r={} b={} t={} n={} f={}",
+            left, right, bottom, top, near, far
+        ));
+    }
     with_ctx_mem_and_shadow(env, |gles, _mem, shadow| unsafe {
         if invalid_projection([left, right, bottom, top, near, far], true) {
             shadow.record_error(gles11::INVALID_VALUE);
@@ -3537,12 +3611,25 @@ fn glFrustumx(
         );
     }
 
+    let fov_scale = env.options.fov_scale;
+    if fov_scale != 1.0 {
+        fov_trace(&format!(
+            "glFrustumx l={} r={} b={} t={} n={} f={}",
+            left, right, bottom, top, near, far
+        ));
+    }
     with_ctx_mem_and_shadow(env, |gles, _mem, shadow| unsafe {
         if invalid_projection([left, right, bottom, top, near, far], true) {
             shadow.record_error(gles11::INVALID_VALUE);
             return;
         }
-        gles.Frustumx(left, right, bottom, top, near, far)
+        let k = if shadow.matrix_mode == gles11::PROJECTION {
+            fov_scale
+        } else {
+            1.0
+        };
+        let sc = |v: GLfixed| (v as f32 * k).round() as GLfixed;
+        gles.Frustumx(sc(left), sc(right), sc(bottom), sc(top), near, far)
     });
 }
 fn glRotatef(env: &mut Environment, angle: GLfloat, x: GLfloat, y: GLfloat, z: GLfloat) {
