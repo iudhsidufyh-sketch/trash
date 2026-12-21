@@ -2737,3 +2737,45 @@ mod lazy_link_recovery_tests {
         }
     }
 }
+
+/// `--viewport-fov=N`: patch the default value of the `ViewportFOV` config
+/// setting that Call of Duty: Zombies (a Marmalade-based game) registers at
+/// startup. The default is stored as the text "50" in the game's code, so
+/// rewriting that text makes the game itself build a different view (and cull
+/// to it), unlike a host-side projection tweak. The bytes are checked first, so
+/// nothing is changed unless this is exactly the expected build of the game.
+pub fn apply_viewport_fov_patch(mem: &mut Mem, fov: u32) {
+    const NAME_ADDR: u32 = 0x121138;
+    const DEFAULT_ADDR: u32 = 0x121144;
+    const NAME: &[u8] = b"ViewportFOV\0";
+    const OLD_DEFAULT: &[u8] = b"50\0";
+    // The default's text slot is 4 bytes wide (the next word is a pointer).
+    const SLOT_LEN: usize = 4;
+
+    let matches = |mem: &Mem, addr: u32, expected: &[u8]| {
+        expected
+            .iter()
+            .enumerate()
+            .all(|(i, &b)| mem.read(ConstPtr::<u8>::from_bits(addr + i as u32)) == b)
+    };
+    if !matches(&*mem, NAME_ADDR, NAME) || !matches(&*mem, DEFAULT_ADDR, OLD_DEFAULT) {
+        log!(
+            "--viewport-fov: the expected ViewportFOV setting was not found at the expected \
+             address, so this option is ignored (it only works with Call of Duty: Zombies HD \
+             1.5.0)."
+        );
+        return;
+    }
+    let text = fov.to_string();
+    if text.len() + 1 > SLOT_LEN {
+        log!("--viewport-fov: value {} is too long, ignored.", fov);
+        return;
+    }
+    for (i, b) in text.bytes().chain(std::iter::once(0u8)).enumerate() {
+        mem.write(MutPtr::<u8>::from_bits(DEFAULT_ADDR + i as u32), b);
+    }
+    log!(
+        "--viewport-fov: changed the game's default ViewportFOV from 50 to {}.",
+        fov
+    );
+}

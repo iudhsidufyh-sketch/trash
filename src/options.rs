@@ -310,6 +310,16 @@ pub struct Options {
     /// keep working; enable per app in the options file.
     pub ios_es2_direct_present: bool,
     pub scale_hack: NonZeroU32,
+     /// `--fov-scale=N`: multiplies the tangent of the half field-of-view of
+    /// perspective projections set by the app (1.0 = unchanged, >1.0 = wider).
+    pub fov_scale: f32,
+    /// `--fov-near=N`: only apply `--fov-scale` to perspective projections whose
+    /// near plane is within 5% of N (None = apply to all).
+    pub fov_near: Option<f32>,
+    /// `--viewport-fov=N`: (Call of Duty: Zombies / Marmalade "kiwi" engine only)
+    /// change the game's own default `ViewportFOV` setting, so the game itself
+    /// draws a wider (or narrower) view. None = leave the game's default.
+    pub viewport_fov: Option<u32>,
     /// `--ui-scale=N`: resolution multiplier for UIKit/Core Animation UI
     /// (app picker, in-game UIKit HUDs). Layer bitmaps and the compositor
     /// framebuffer are rendered at N times their point size.
@@ -582,6 +592,9 @@ impl Default for Options {
             interface_oriented_screen: false,
             ios_es2_direct_present: false,
             scale_hack: NonZeroU32::new(1).unwrap(),
+                        fov_scale: 1.0,
+            fov_near: None,
+            viewport_fov: None,
             ui_scale: NonZeroU32::new(2).unwrap(),
             analog_stick_tilt_controls: true,
             deadzone: 0.1,
@@ -787,6 +800,30 @@ impl Options {
             self.scale_hack = value
                 .parse()
                 .map_err(|_| "Invalid scale hack factor".to_string())?;
+         } else if let Some(value) = arg.strip_prefix("--fov-scale=") {
+            let v: f32 = value
+                .parse()
+                .map_err(|_| "Invalid FOV scale factor".to_string())?;
+            if !v.is_finite() || !(0.25..=4.0).contains(&v) {
+                return Err("--fov-scale= must be between 0.25 and 4.0".to_string());
+            }
+            self.fov_scale = v;
+        } else if let Some(value) = arg.strip_prefix("--viewport-fov=") {
+            let v: u32 = value
+                .parse()
+                .map_err(|_| "Invalid --viewport-fov= value".to_string())?;
+            if !(20..=150).contains(&v) {
+                return Err("--viewport-fov= must be between 20 and 150".to_string());
+            }
+            self.viewport_fov = Some(v);
+        } else if let Some(value) = arg.strip_prefix("--fov-near=") {
+            let v: f32 = value
+                .parse()
+                .map_err(|_| "Invalid FOV near-plane value".to_string())?;
+            if !v.is_finite() || v <= 0.0 {
+                return Err("--fov-near= must be a positive number".to_string());
+            }
+            self.fov_near = Some(v);
         } else if let Some(value) = arg.strip_prefix("--ui-scale=") {
             self.ui_scale = value
                 .parse()
