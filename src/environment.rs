@@ -885,6 +885,32 @@ impl Environment {
             &mut objc,
             options.preserve_dyld_stubs,
         );
+        if let Some(fov) = options.viewport_fov {
+            dyld::apply_viewport_fov_patch(&mut mem, fov);
+            // Diagnostic: if the game freezes, report where the guest CPU is
+            // spending its time (the CPU loop updates these every time slice).
+            let _ = std::thread::Builder::new()
+                .name("fov-watchdog".into())
+                .spawn(|| {
+                    use std::sync::atomic::Ordering::Relaxed;
+                    for i in 1..=60u32 {
+                        std::thread::sleep(std::time::Duration::from_secs(2));
+                        let pc = LAST_GUEST_PC.load(Relaxed);
+                        let lr = LAST_GUEST_LR.load(Relaxed);
+                        let mut recent = [0u32; 32];
+                        for (slot, atom) in recent.iter_mut().zip(GUEST_PC_RING.iter()) {
+                            *slot = atom.load(Relaxed);
+                        }
+                        log!(
+                            "[FOV WATCHDOG t={}s] pc={:#x} lr={:#x} recent={:x?}",
+                            i * 2,
+                            pc,
+                            lr,
+                            recent
+                        );
+                    }
+                });
+        }
 
         let cpu = cpu::Cpu::new(match options.direct_memory_access {
             true => Some(&mut mem),
